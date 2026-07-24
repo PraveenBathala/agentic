@@ -376,3 +376,51 @@ Honest evidence and interview answers must match the final code.
 - `docs/test-strategy.md`
 - `docs/rubric-evidence.md`
 - `target/url-shortener-0.0.1-SNAPSHOT.jar`
+
+---
+
+## Task or decision
+
+Date: 2026-07-17
+
+### Goal
+
+Update `instructions.md` so it is the controlling instruction set for the agentic solution.
+
+### Context provided to Cursor
+
+User asked to follow `instructions.md` and update it as needed for the agentic solution.
+
+### Prompt summary
+
+Align product requirements, architecture, security, APIs, phases, and review criteria with the shipped agentic/gap-closure features.
+
+### Cursor recommendation
+
+Could leave `instructions.md` historical (MVP-only) and keep agentic details only in `docs/`.
+
+### My evaluation
+
+Controlling instructions must match the delivered system or future Cursor passes will re-introduce deferred auth and miss agentic/OpenAPI/bulk requirements.
+
+### What I accepted
+
+Update `instructions.md` in place: agentic path, API key, rate limit, audit, OpenAPI, analytics HTTP API, bulk create, JSON logging, Phases 20–21, current-solution status section.
+
+### What I changed or rejected
+
+Rejected rewriting the whole file from scratch; updated sections surgically while preserving phase order and git-safety rules.
+
+### Reason
+
+Keep continuity for interview/rubric evidence while making the instruction file authoritative for the agentic solution.
+
+### Validation performed
+
+Reviewed updated sections against implemented packages under `agentic/`, `security/`, and docs.
+
+### Related files and tests
+
+- `instructions.md`
+- `docs/agentic.md`
+- `docs/security.md`

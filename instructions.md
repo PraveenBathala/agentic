@@ -1,8 +1,10 @@
-# Cursor Instructions — URL Shortener Assignment
+# Cursor Instructions — URL Shortener Assignment (Agentic)
 
 ## Objective
 
 Build a production-oriented URL shortener that can reasonably score at least **4.5 out of 5** against the provided AI-Proficient Software Developer rubric.
+
+This solution includes an **agentic URL-safety loop** on the create path (plan → act → observe → decide over deterministic tools), plus production-readiness controls: API key auth, rate limiting, audit logging, OpenAPI, JSON structured logs, HTTP analytics, and bulk create.
 
 Cursor may implement the project automatically in phases, but the human developer remains responsible for all engineering decisions, validation, and final submission.
 
@@ -165,11 +167,14 @@ Use the existing project configuration when present.
 Preferred stack:
 
 - Java 21
-- Spring Boot
+- Spring Boot 3.4
 - Maven Wrapper
 - PostgreSQL
 - Flyway
 - Redis
+- Spring Security (API key filter — not OAuth/OIDC for MVP)
+- springdoc OpenAPI
+- Logback + Logstash JSON encoder
 - JUnit 5
 - Mockito
 - Testcontainers
@@ -187,9 +192,12 @@ Do not add the following unless the core application is complete and there is a 
 - multi-region deployment
 - service mesh
 - event streaming platforms
-- complex authentication frameworks
+- OAuth2 / OIDC / complex identity platforms
+- External LLM APIs for the safety agent (keep the MVP agent deterministic and hermetic)
 
 The assignment should favor a complete, tested solution over unnecessary infrastructure.
+
+Agentic design constraint: the URL safety agent must not fetch destinations (SSRF-safe). Prefer tool interfaces that can later wrap an LLM planner without changing the create-path contract.
 
 ---
 
@@ -211,12 +219,19 @@ The system must support:
 12. Redis cache-aside behavior
 13. Database fallback when Redis is unavailable
 14. Asynchronous or replaceable analytics event publishing
-15. Structured logs
-16. Health endpoints
-17. Metrics
-18. Automated tests
-19. Docker-based local execution
-20. A final executable JAR
+15. HTTP analytics read API (`GET /api/v1/analytics/{shortCode}`)
+16. Bulk create API with per-item partial success
+17. Agentic URL safety assessment on create (deterministic multi-tool agent)
+18. API key authentication on create, bulk, disable, and analytics
+19. Write-path rate limiting
+20. Privacy-safe audit logging for management actions
+21. Structured JSON logs (ELK/Loki-ready)
+22. OpenAPI / Swagger documentation
+23. Health endpoints
+24. Metrics
+25. Automated tests
+26. Docker-based local execution
+27. A final executable JAR
 
 ---
 
@@ -224,18 +239,19 @@ The system must support:
 
 Document these in `docs/assumptions.md`:
 
-- Redirect traffic is significantly higher than URL-creation traffic.
+- Redirect traffic is significantly higher than URL-creation traffic (document quantified NFR targets).
 - PostgreSQL is the source of truth.
 - Redis is only a cache.
 - Only HTTP and HTTPS destination URLs are accepted.
-- Analytics may be eventually consistent.
+- Analytics may be eventually consistent; counters may lag under publisher timeout.
 - Redirects must not fail solely because analytics is unavailable.
 - The MVP is single-region.
-- Authentication may be deferred for the public creation API.
-- Management operations require authentication before real production exposure.
+- Management APIs use a shared `X-API-Key` for the interview MVP; redirects remain public.
+- OAuth/OIDC is a later upgrade for multi-tenant brokerage identity.
 - Multi-region deployment and sharding are future improvements.
-- Advanced malware and phishing detection are future improvements.
+- Remote malware/phishing reputation APIs are future improvements (agentic tools are heuristic / SSRF-safe only).
 - Local performance testing does not represent production capacity.
+- The MVP safety agent is deterministic (no external LLM) so tests stay hermetic.
 
 ---
 
@@ -246,9 +262,13 @@ Document these in `docs/assumptions.md`:
 ```text
 Client
   |
+API key + rate limit filters
+  |
 Creation Controller
   |
-Request Validation
+Request Validation (DestinationUrlValidator)
+  |
+UrlSafetyAgent (plan → tools → observe → decide)
   |
 Short-Code Generator
   |
@@ -256,7 +276,7 @@ Creation Service
   |
 PostgreSQL
   |
-Optional cache population
+AuditLogger
 ```
 
 ## 6.2 Redirect path
@@ -264,7 +284,7 @@ Optional cache population
 ```text
 Client
   |
-Redirect Controller
+Redirect Controller   (public — no API key)
   |
 Redirect Service
   |
@@ -273,6 +293,8 @@ Redis Cache
 PostgreSQL on cache miss
   |
 302 response
+  |
+Best-effort RedirectEventPublisher
 ```
 
 ## 6.3 Analytics path
@@ -282,12 +304,34 @@ Redirect Service
   |
 Best-effort Event Publisher
   |
-Analytics Consumer or Event Sink
+log sink + redirect_analytics aggregates
+
+Client + API key
+  |
+GET /api/v1/analytics/{shortCode}
+  |
+AnalyticsQueryService
 ```
 
 Redirect success must not depend on analytics availability.
 
-## 6.4 Component boundaries
+## 6.4 Agentic safety path
+
+```text
+UrlCreationService
+  |
+UrlSafetyAgent
+  |
+  +--> SchemeSafetyTool
+  +--> HostRiskTool      (no DNS fetch of hostnames; literal IP / hostname heuristics)
+  +--> LengthRiskTool
+  |
+UrlSafetyAssessment (ALLOW | BLOCK + reasoning trace)
+```
+
+Document the agent in `docs/agentic.md`.
+
+## 6.5 Component boundaries
 
 Use clear separation:
 
@@ -298,6 +342,9 @@ Use clear separation:
 - generators: short-code generation
 - cache adapters: Redis behavior
 - event publishers: analytics delivery
+- agentic tools / agent: destination safety orchestration
+- security filters: API key and rate limiting
+- audit: privacy-safe management action trail
 - exception handlers: API error mapping
 - configuration: environment and infrastructure settings
 - metrics components: telemetry
@@ -426,19 +473,26 @@ Do not commit:
 - certificates
 - access tokens
 
-## 8.5 Production gaps
+## 8.5 Required MVP security controls
 
-Document deferred controls:
+Implement and document:
 
-- authentication
-- authorization
-- rate limiting
-- malware detection
-- phishing detection
-- abuse reporting
-- data retention
-- audit logging
-- domain blocklists
+- `X-API-Key` authentication for create, bulk, disable, and analytics
+- write-path rate limiting (in-memory is acceptable for single-instance MVP)
+- privacy-safe audit logging for create/disable/bulk
+- agentic HIGH-risk blocking for restricted hosts / private literal IPs / bad schemes
+- structural destination validation with no destination fetch
+
+## 8.6 Production gaps (still deferred)
+
+Document deferred controls honestly:
+
+- OAuth/OIDC / fine-grained RBAC
+- distributed (Redis-backed) rate limiting for multi-instance deployments
+- remote malware / phishing reputation scanning
+- CAPTCHA / bot detection
+- data retention / erasure workflows
+- mTLS / private networking assumptions
 
 Do not claim that deferred controls are implemented.
 
@@ -468,12 +522,14 @@ Requirements:
 - timestamps are required
 - expiration is optional
 - optimistic versioning may be used
-- analytics data is stored separately
+- analytics data is stored separately (for example `redirect_analytics`)
 - no synchronously updated click counter in the mapping row
 
 Add indexes only for actual query or cleanup needs.
 
 Document every non-trivial index.
+
+Analytics aggregate table (or equivalent) must support `GET /api/v1/analytics/{shortCode}` without joining click events into `short_urls` synchronously on redirect.
 
 ---
 
@@ -513,10 +569,19 @@ Do not claim that random generation guarantees uniqueness.
 
 # 11. HTTP API
 
+Protected management APIs require:
+
+```http
+X-API-Key: <APP_API_KEY>
+```
+
+Public: redirects, Actuator health/info (as configured), OpenAPI/Swagger UI.
+
 ## 11.1 Create URL
 
 ```http
 POST /api/v1/urls
+X-API-Key: <APP_API_KEY>
 ```
 
 Example request:
@@ -552,9 +617,22 @@ Validation:
 - destination is required
 - only HTTP/HTTPS
 - expiration must be in the future
+- agentic safety may return `URL_SAFETY_REJECTED` for HIGH risk
+- missing/invalid API key returns `401 UNAUTHORIZED`
 - custom alias rules when implemented
 
-## 11.2 Redirect
+## 11.2 Bulk create
+
+```http
+POST /api/v1/urls/bulk
+X-API-Key: <APP_API_KEY>
+```
+
+- Configurable max batch size (default 20)
+- Per-item results with `CREATED` / `FAILED` (partial success)
+- HTTP 200 with `results[]` — do not fail the entire batch for one bad URL
+
+## 11.3 Redirect
 
 ```http
 GET /{shortCode}
@@ -570,14 +648,24 @@ Behavior:
 400 Bad Request malformed short code
 ```
 
-Use HTTP 302 by default.
+Use HTTP 302 by default. No API key required.
 
-## 11.3 Disable
+## 11.4 Analytics
 
-Preferred endpoint:
+```http
+GET /api/v1/analytics/{shortCode}
+X-API-Key: <APP_API_KEY>
+```
+
+- Return aggregate counters for an existing short code
+- Return 404 when the short code is unknown
+- Counters may be eventually consistent with redirect publishing
+
+## 11.5 Disable
 
 ```http
 DELETE /api/v1/urls/{shortCode}
+X-API-Key: <APP_API_KEY>
 ```
 
 Behavior:
@@ -585,10 +673,18 @@ Behavior:
 - soft-disable
 - update modification timestamp
 - invalidate Redis
+- audit log
 - return 204
 - return 404 when not found
 
-Document authentication as required before public production exposure.
+## 11.6 OpenAPI
+
+Expose:
+
+- Swagger UI (for example `/swagger-ui.html`)
+- OpenAPI JSON (for example `/v3/api-docs`)
+
+Document the API key security scheme.
 
 ---
 
@@ -616,7 +712,7 @@ Redis failure must not make valid links unavailable while PostgreSQL is healthy.
 
 # 13. Analytics Behavior
 
-Do not synchronously update click counts during redirect.
+Do not synchronously update click counts on the `short_urls` mapping row during redirect.
 
 Use a replaceable interface such as:
 
@@ -633,6 +729,8 @@ Requirements:
 - no raw IP unless explicitly required
 - clear retry or event-loss behavior
 - duplicate-event strategy documented
+- persist aggregate counters for the HTTP analytics API when practical
+- expose `GET /api/v1/analytics/{shortCode}` behind API key auth
 
 Kafka is optional and should not be added unless justified.
 
@@ -673,6 +771,10 @@ Create controlled exceptions for:
 - disabled short code
 - duplicate custom alias
 - generation retry exhaustion
+- unauthorized (missing/invalid API key)
+- rate limit exceeded
+- URL safety rejected (agentic HIGH risk)
+- bulk limit exceeded
 
 ---
 
@@ -691,6 +793,8 @@ Cover:
 - exception mapping
 - cache behavior
 - analytics failure behavior
+- UrlSafetyAgent ALLOW / BLOCK decisions
+- bulk create partial success and batch-size rejection
 
 ## 15.2 Controller tests
 
@@ -710,15 +814,18 @@ Do not rely only on H2.
 
 Cover:
 
-1. Flyway migration
-2. Create URL through HTTP
-3. Verify persistence
-4. Resolve short code through HTTP
-5. Verify 302 and Location
-6. Unknown code
-7. Expired code
-8. Disabled code
-9. Collision handling where practical
+1. Flyway migration (including analytics schema when present)
+2. Create URL through HTTP with API key
+3. Reject create without API key (`401`)
+4. Verify persistence
+5. Resolve short code through HTTP
+6. Verify 302 and Location
+7. Analytics endpoint after redirects
+8. Bulk create partial success
+9. Unknown code
+10. Expired code
+11. Disabled code
+12. Collision handling where practical
 
 ## 15.4 Redis tests
 
@@ -787,6 +894,8 @@ Add:
 
 ## 16.3 Structured logs
 
+Ship JSON console logging suitable for ELK/Loki (for example `logback-spring.xml` + Logstash encoder). Optional human-readable profile is fine for local demos.
+
 Include useful fields:
 
 ```text
@@ -802,7 +911,7 @@ cacheResult
 errorCode
 ```
 
-Do not log full destinations.
+Do not log full destinations, API keys, or secrets.
 
 ## 16.4 Targets
 
@@ -818,6 +927,10 @@ Example targets:
 bounded creation error rate
 ```
 
+## 16.5 OpenAPI
+
+Publish OpenAPI for client generation and contract review. Keep annotations/security scheme aligned with the real API key header.
+
 ---
 
 # 17. Required Documentation
@@ -830,12 +943,14 @@ docs/requirements.md
 docs/assumptions.md
 docs/architecture.md
 docs/tradeoffs.md
+docs/agentic.md
 docs/ai-usage-log.md
 docs/test-strategy.md
 docs/security.md
 docs/operations.md
 docs/interview-notes.md
 docs/rubric-evidence.md
+docs/data-model.md
 ```
 
 ## README must include
@@ -845,11 +960,12 @@ docs/rubric-evidence.md
 - technology choices
 - prerequisites
 - setup
-- environment variables
+- environment variables (including `APP_API_KEY` and agentic toggles)
 - startup
 - shutdown
 - tests
-- API examples
+- API examples (create, bulk, redirect, analytics, disable) with API key where required
+- OpenAPI / Swagger links
 - health endpoint
 - metrics endpoint
 - security summary
@@ -862,13 +978,23 @@ docs/rubric-evidence.md
 
 Explain:
 
-- creation path
+- creation path (including agentic safety)
 - redirect path
 - cache behavior
-- analytics behavior
+- analytics behavior and HTTP analytics API
 - database choice
 - scaling path
 - failure handling
+
+## Agentic documentation (`docs/agentic.md`)
+
+Explain:
+
+- why an agent belongs on the create path
+- plan → act → observe → decide loop
+- tools and SSRF posture (no destination fetch)
+- ALLOW / BLOCK configuration
+- extension path toward an optional LLM planner
 
 ## Tradeoffs documentation
 
@@ -882,12 +1008,15 @@ Cover:
 - Testcontainers versus H2
 - custom aliases versus generated codes
 - strong versus eventual consistency
+- bulk partial success versus all-or-nothing
+- API key versus OAuth/OIDC
+- deterministic agent tools versus external LLM planner
 
 ## Security documentation
 
 Include:
 
-- implemented controls
+- implemented controls (API key, rate limit, audit, agentic HIGH-risk block)
 - deferred controls
 - SSRF considerations
 - secrets handling
@@ -903,12 +1032,14 @@ Include:
 - shutdown
 - health checks
 - metrics
-- common failures
+- OpenAPI endpoints
+- JSON vs text logging profile
+- common failures (including `401`, `429`, `URL_SAFETY_REJECTED`)
 - Redis failure behavior
 - database failure behavior
 - analytics failure behavior
 - suggested alerts
-- SLO targets
+- SLO / NFR targets
 - recovery notes
 
 ---
@@ -957,6 +1088,9 @@ Good real examples include:
 - Cursor logged full URLs; changed to privacy-safe logging.
 - Cursor accepted unsupported URL schemes; tests exposed the defect and validation was corrected.
 - Cursor returned HTTP 200 for creation; changed to HTTP 201.
+- Cursor suggested an external LLM safety agent; changed to a deterministic multi-tool agent for hermetic tests.
+- Cursor suggested all-or-nothing bulk transactions; changed to per-item partial success.
+- Cursor suggested OAuth2 for MVP; changed to shared API key with an OIDC upgrade path documented.
 
 Only record examples that actually occurred.
 
@@ -1081,6 +1215,7 @@ Tasks:
 - validate expiration
 - implement collision retry
 - use database constraint
+- leave a clear hook for agentic safety (Phase 20) after structural validation
 - add service tests
 - add controller tests
 - add integration tests
@@ -1175,12 +1310,13 @@ Tasks:
 - invalidate cache
 - return 204
 - return 404 if missing
-- document authentication requirement
+- protect with API key authentication
+- add audit logging
 - add tests
 
 ---
 
-## Phase 13 — Analytics event publisher
+## Phase 13 — Analytics event publisher and HTTP API
 
 Tasks:
 
@@ -1189,31 +1325,35 @@ Tasks:
 - do not block redirects
 - add failure metrics
 - minimize event data
-- add publisher tests
+- persist aggregate counters (Flyway migration)
+- implement `GET /api/v1/analytics/{shortCode}` behind API key
+- add publisher and integration tests
 - document loss and retry behavior
 
 Do not add Kafka unless justified.
 
 ---
 
-## Phase 14 — Security review
+## Phase 14 — Security and abuse controls
+
+Implement:
+
+- `X-API-Key` filter for create, bulk, disable, analytics
+- write-path rate limiting
+- privacy-safe audit logging
+- OpenAPI security scheme documentation
 
 Review:
 
 - URL validation
-- SSRF
+- SSRF / agentic host heuristics
 - SQL injection
 - secret management
 - logging
-- rate limiting
-- authentication
-- authorization
 - alias enumeration
 - dependency risks
 - data retention
 - actuator exposure
-
-Implement high-value controls within scope.
 
 Update:
 
@@ -1223,11 +1363,11 @@ docs/security.md
 
 ---
 
-## Phase 15 — Observability
+## Phase 15 — Observability and OpenAPI
 
 Tasks:
 
-- structured logging
+- JSON structured logging (`logback-spring.xml`)
 - request ID
 - Actuator
 - Micrometer
@@ -1235,7 +1375,9 @@ Tasks:
 - redirect metrics
 - cache metrics
 - failure metrics
+- springdoc OpenAPI / Swagger UI
 - operations documentation
+- quantified NFR targets in requirements (as targets, not measured claims)
 
 Do not claim unmeasured latency.
 
@@ -1327,14 +1469,17 @@ Verify:
 
 1. application starts
 2. health endpoint works
-3. create API works
-4. redirect works
-5. invalid URL is rejected
-6. unknown code returns 404
-7. expired or disabled link returns 410
-8. Redis failure falls back to PostgreSQL
-9. metrics are available
-10. no secrets are packaged
+3. create without API key returns 401
+4. create with API key returns 201
+5. redirect works
+6. analytics endpoint returns counters
+7. invalid URL is rejected
+8. unknown code returns 404
+9. expired or disabled link returns 410
+10. OpenAPI docs are available
+11. Redis failure falls back to PostgreSQL
+12. metrics are available
+13. no secrets are packaged
 
 Inspect the JAR contents for:
 
@@ -1347,6 +1492,37 @@ MANIFEST.MF
 Document whether Git metadata is embedded.
 
 Do not remove normal build metadata unless there is a reason.
+
+---
+
+## Phase 20 — Agentic URL safety
+
+Tasks:
+
+- implement `UrlSafetyAgent` with plan → act → observe → decide
+- implement deterministic tools (scheme, host risk, length at minimum)
+- never fetch the destination URL from tools
+- block HIGH risk when configured
+- wire into create path after structural validation
+- add unit tests for ALLOW and BLOCK
+- document in `docs/agentic.md`
+- record accept/reject AI decisions in `docs/ai-usage-log.md`
+
+Do not require an external LLM API for the MVP agent.
+
+---
+
+## Phase 21 — Bulk create
+
+Tasks:
+
+- implement `POST /api/v1/urls/bulk`
+- enforce max batch size
+- return per-item `CREATED` / `FAILED` results
+- keep each item on the normal create path (validation + agent + persistence)
+- protect with API key and rate limiting
+- add unit and integration coverage
+- document tradeoff versus all-or-nothing batches
 
 ---
 
@@ -1393,20 +1569,26 @@ Do not declare completion until:
 
 - the JAR builds
 - the exact submitted JAR runs
-- create flow is manually verified
+- create flow is manually verified (with API key)
+- create without API key returns 401
 - redirect flow is manually verified
+- analytics HTTP API is manually verified
+- bulk create is covered by tests
+- agentic HIGH-risk rejection is covered by tests
+- OpenAPI endpoint responds
 - the full automated test suite passes
-- Flyway works on a clean database
+- Flyway works on a clean database (including analytics migration)
 - Redis fallback is tested
 - analytics failure does not break redirects
 - health and metrics are documented
-- security limitations are documented
+- security limitations are documented honestly
+- `docs/agentic.md` exists and matches the implementation
 - README commands are accurate
 - AI usage log contains only real interactions
 - known limitations are listed
-- interview notes are prepared
+- interview notes are prepared (including agentic and API key answers)
 - rubric evidence points to actual files and tests
-- no Git write operation was performed by Cursor
+- no Git write operation was performed by Cursor (unless the human explicitly requests Git writes)
 
 ---
 
@@ -1424,6 +1606,10 @@ Prepare concise answers for:
 - What happens when Redis fails?
 - What happens when analytics fails?
 - How is SSRF avoided?
+- How does the agentic safety loop work?
+- Why a deterministic agent instead of an external LLM?
+- Why API key instead of OAuth for the MVP?
+- Why bulk partial success?
 - Why Testcontainers?
 - What AI tools were used?
 - How were prompts structured?
@@ -1437,7 +1623,30 @@ The final explanation should demonstrate full ownership.
 
 ---
 
-# 23. First Command to Cursor
+# 23. Current solution status
+
+When the repository already contains the completed MVP + agentic gap-closure work:
+
+1. Inspect against this file.
+2. Do not rebuild from scratch.
+3. Fix only real gaps versus these requirements.
+4. Keep tests green.
+5. Keep documentation accurate.
+6. Prefer smallest coherent changes.
+
+Primary evidence locations:
+
+```text
+docs/agentic.md
+docs/security.md
+docs/rubric-evidence.md
+docs/ai-usage-log.md
+src/main/java/com/example/urlshortener/agentic/
+```
+
+---
+
+# 24. First Command to Cursor
 
 When this file is added to the project root, start Cursor Auto mode with:
 
@@ -1446,13 +1655,13 @@ When this file is added to the project root, start Cursor Auto mode with:
 
 Follow this file as the controlling instruction for the repository.
 
-Work automatically through all implementation phases in order.
+This is the agentic URL shortener solution. Prefer inspecting existing work over rebuilding.
 
-Do not perform any Git write operation.
+Work automatically through remaining incomplete phases (or gap-closure against sections 4–16 and 20–21).
 
-Begin with repository assessment and planning. Then continue phase by phase.
+Do not perform any Git write operation unless the human explicitly requests it.
 
-For each phase:
+For each phase or gap:
 - inspect existing work
 - implement the smallest coherent change
 - run focused tests
@@ -1464,7 +1673,7 @@ For each phase:
 
 Do not fabricate results.
 Do not claim human review.
-Do not stage, commit, push, tag, or modify Git history.
+Do not stage, commit, push, tag, or modify Git history unless explicitly asked.
 
-The final goal is a tested executable JAR and complete rubric evidence.
+The final goal is a tested executable JAR and complete rubric evidence for the agentic solution.
 ```
